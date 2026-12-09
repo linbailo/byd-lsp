@@ -6,6 +6,39 @@
 > 1.20.x 这几版的改动大多是围绕同一个目标：**让「微信升级后自动适配」这条路真的能自己走通**。
 > 过程记录得比较细，因为每一步都是实机日志逼出来的。
 
+### 1.22.1 (29)
+
+**修复 8.0.79 探测失败：dex 指令长度表错位，链式调用 j1 永远搜不到。**
+
+实机日志（微信 8.0.79，versionCode 3183）：
+
+```
+j1 未配上：1 参实例方法 com.tencent.mm.plugin.appbrand.jsapi.auth.JsApiLogin$LoginTask.v()、
+com.tencent.mm.modelbase.s1.g()，无参静态方法 0 个，链式候选 0 条
+```
+
+原因不是微信改结构，而是 `JsApiLoginAnalyzer` 的 `buildLengthTable()` 里几条指令长度写错：
+`const/4`（0x12）、`throw`/`goto`（0x27/0x28）、一元运算（0x85~0x8f）都被写大了。
+只要 `LoginTask.y()` 在链式调用 `pq0.i1.e().g(c)` 之前出现过任意一条这类指令，
+后续字节流就整体错位 —— 于是只能看到 `s1.g` 出现在一条 1 参实例方法里，
+却看不到产生它的静态调用，j1 必然是 null。
+
+本次按 dex 格式逐条核对并重写长度表，另外补上 `packed-switch`/`sparse-switch`
+（0x2b/0x2c，3 units）与 `invoke-polymorphic`/`invoke-custom`（0xfa~0xfd）。
+
+修复后同一台机器自动探测结果：
+
+```
+j1 = pq0.i1（.e().g()，只收 com.tencent.mm.modelbase.n1）
+c  = kp0.c
+a1 = plugin.appbrand.jsapi.auth.i2
+a7 = plugin.appbrand.jsapi.auth.m2
+```
+
+注意 8.0.79 不同构建的混淆名并不相同（参考仓库里的另一份 8.0.79 是 `pp0.i1`/`ko0.c`），
+所以没有把这一份写死进内置表，而是让运行时探测按本机 dex 生成；`probe_module_version`
+已记录模块版本，升级后会自动重探一次。
+
 ### 1.22.0
 
 **包名从 `xiaojw.byd` 换成 `io.github.linbailo.byd` —— 为了能进 LSPosed 官方模块库。**
