@@ -21,7 +21,7 @@
 1. 装 APK  → 2. LSPosed 勾选模块、作用域选微信 → 3. 强行停止微信再打开 → 4. 打开 App 点「立即签到」
 ```
 
-APK 就在仓库根目录：`byd-lsp-1.22.0-release.apk`；
+APK 就在仓库根目录：`byd-lsp-1.22.3-release.apk`；
 也可以从 [Releases](https://github.com/linbailo/byd-lsp/releases) 下载（打 `v*` 标签时自动发布并附带已签名的 APK），
 或从 Actions 的 `byd-lsp-apk` 产物里拿最新的。
 
@@ -146,7 +146,7 @@ flowchart TB
 仓库根目录已经放了构建好的正式版：
 
 ```
-byd-lsp-1.22.0-release.apk    120 KB   （已签名、无 debuggable、单 dex）
+byd-lsp-1.22.3-release.apk    125 KB   （已签名、无 debuggable、单 dex）
 ```
 
 ### 需要什么
@@ -227,12 +227,12 @@ LSPosed Manager 里的「在线模块」列表来自官方组织
 3. 在那个仓库里补 **`SUMMARY`**（首页一句话摘要）和 **`README.md`**（完整说明，
    **不要把源码放进去**），然后发 Release：
    标题 = `versionName`，内容 = 更新日志，
-   **标签格式是 `[versionCode]-[versionName]`**（例如 `28-1.22.0`），
+   **标签格式是 `[versionCode]-[versionName]`**（例如 `31-1.22.3`），
    **必须附上已签名的 APK** —— 只有带 APK 的 Release 才会被收录/更新；
 4. 等 5~60 分钟，列表重建完成后，LSPosed Manager 里就能搜到，并会提示更新。
 
-> 注意：**我们仓库自己的 Release 用的是 `v1.22.0`**（人看的）；
-> 官方列表那个仓库里的标签要按 `28-1.22.0` 写。两边互不影响。
+> 注意：**我们仓库自己的 Release 用的是 `v1.22.3`**（人看的）；
+> 官方列表那个仓库里的标签要按 `31-1.22.3` 写。两边互不影响。
 
 现成可复制的内容放在 [`docs/lsposed/`](docs/lsposed/)：
 [`SUMMARY`](docs/lsposed/SUMMARY) 直接作为那个仓库根目录的 `SUMMARY` 文件，
@@ -271,7 +271,7 @@ release 变体会合并成单个 `classes.dex`，脚本与 CI 对这一点都有
    控制台 App 的配置要重配一次（旧的
    `/sdcard/Android/data/xiaojw.byd/files/config.json` 可以复制到新目录
    `/sdcard/Android/data/io.github.linbailo.byd/files/config.json`）。
-1. 安装 `byd-lsp-1.22.0-release.apk`。
+1. 安装 `byd-lsp-1.22.3-release.apk`。
 2. LSPosed 管理器 → 模块 → 勾选 **BYD 自动签到**。
 3. 作用域勾选 **微信**（`com.tencent.mm`）。系统分身/多开包名相同，勾一项即可覆盖所有实例。
 4. 强行停止微信后重新打开。LSPosed 日志里应出现：
@@ -646,18 +646,18 @@ APK 是实际编译出来的，并且逐项检查过：
 
 | 检查 | 结果 |
 |---|---|
-| `aapt2 dump badging` | `io.github.linbailo.byd` / `versionName 1.22.0` / `versionCode 28` / minSdk 26 / targetSdk 34 / label「BYD 自动签到」 |
+| `aapt2 dump badging` | `io.github.linbailo.byd` / `versionName 1.22.3` / `versionCode 31` / minSdk 26 / targetSdk 34 / label「BYD 自动签到」 |
 | Xposed 元数据 | `xposedmodule=true`、`xposedminversion=82`、`xposedscope=com.tencent.mm` |
 | 组件 | `MainActivity`（LAUNCHER）+ `StateReceiver`（12 个 action，含 `PONG` / `SELFTEST` / `TRYCODE` / `CLAIMRESULT` / `CODE`）+ `AppSignReceiver`（`BOOT_COMPLETED` / `MY_PACKAGE_REPLACED`，`exported=false`） |
 | 权限 | `INTERNET`、`ACCESS_NETWORK_STATE`、`RECEIVE_BOOT_COMPLETED`、`SCHEDULE_EXACT_ALARM` |
 | 自适应图标 | `res/mipmap-anydpi-v26/ic_launcher.xml` 已编入 |
 | WebUI 资源 | 包内 `assets/webui/index.html` 与源文件**逐字节一致**（97392 B，0 个不同字节） |
 | 版本表资源 | 包内 `assets/wxcode_versions.json` **10 个版本**（8.0.49 ~ 8.0.78，含 Play 版 8.0.68），每个版本带 `_src` 来源标注 |
-| APK 体积 | 120 KB（122438 B） |
+| APK 体积 | 125 KB（127858 B） |
 | 入口声明 | 包内 `assets/xposed_init` **23 B、末尾无换行**，内容 `xiaojw.byd.hook.BydHook` |
-| dex 内容 | **单个** `classes.dex`（166180 B），全部类均为 `xiaojw/byd/*`，含入口类；Xposed 存根未内联 |
+| dex 内容 | **单个** `classes.dex`（165180 B），全部类均为 `xiaojw/byd/*`，含入口类；Xposed 存根未内联 |
 | debuggable | 无（正式版） |
-| 签名 | `apksigner verify`：v2 通过，`CN=BYD Auto Sign`，指纹 `73342536…5ba9716` |
+| 签名 | `apksigner verify`：v2 / v3 通过，`CN=BYD Auto Sign`，指纹 `73342536…5ba9716` |
 
 > 编译期修过一个真问题：`SignTask.java` 的 `catch (InterruptedException)` 被 javac 判为
 > 不可达——`withRetry` 的调用都被内层 try 吞掉了，外层 catch 成了死代码，已把中断处理移到内层。
@@ -668,7 +668,7 @@ APK 是实际编译出来的，并且逐项检查过：
 
 逐版改动与原因见 **[CHANGELOG.md](CHANGELOG.md)**（新版本在最前面）。
 
-当前版本：**1.22.0**（`versionCode 28`），正式包名 `byd-lsp-1.22.0-release.apk`。
+当前版本：**1.22.3**（`versionCode 31`），正式包名 `byd-lsp-1.22.3-release.apk`。
 
 ## 十、LSPosed 勾选后不生效的排查
 

@@ -6,6 +6,92 @@
 > 1.20.x 这几版的改动大多是围绕同一个目标：**让「微信升级后自动适配」这条路真的能自己走通**。
 > 过程记录得比较细，因为每一步都是实机日志逼出来的。
 
+### 1.22.3 (31)
+
+**修复探测结果多出旧的 `j1_instance_method`（例如 `h`）：探测片段缺省字段继承了旧配置。**
+
+`WxVersionTable` 合并本机探测结果时，`Entry.toJson()` 会省略等于默认值的字段
+（`j1_instance_method=g` 就不写）。但旧逻辑在新片段没写该字段时，会沿用
+**覆盖层里已有的值**，于是之前写错的 `h` 一直删不掉：
+
+```
+旧配置: j1_instance_method = h
+新探测: g（默认值，省略不写）
+合并后: 仍为 h  ← 错误
+```
+
+本次把本机探测片段按**完整结果**合并：`j1_static_method` / `j1_instance_method`
+没写就表示 `common` 里的默认值（`d` / `g`），不再继承旧条目的漂移值。
+探测不产出的 `loginTask` 字段映射仍会保留，不会误删用户自定义。
+同时修正复制版本表时覆盖层被内置值盖回的问题。
+
+另外，`JsApiLoginAnalyzer` 里静态调用的结果寄存器在第一次链式使用后立即失效，
+避免寄存器被后续代码复用时，把无关的 `e().h(...)` 误记成新的 j1 实例方法。
+
+用真实微信 8.0.81 dex 复测，分析结果仍是 `j1=jr0.i1`、`j1_instance_method=g`；
+再用「旧条目 h + 新探测片段」做合并测试，结果已变为 `g`。
+
+- 版本 1.22.3 / `versionCode 31`；签名未变，可直接覆盖安装。
+- 安装后如果配置里还留着旧的 `h`，到「配置」页点一次「重新探测本机微信」即可清掉并更新。
+
+### 1.22.2 (30)
+
+**修复 1.22.1 安装后无法打开：清单里的组件类名被解析到了错误的包。**
+
+1.22.1 手工打包时只给清单补了 `package="io.github.linbailo.byd"`，但 Activity/Receiver
+仍写成相对类名 `.ui.MainActivity` 等。Android 会按清单包名把它们展开成
+`io.github.linbailo.byd.ui.MainActivity`，而真实类在 `xiaojw.byd.ui.*`
+（namespace 是 `xiaojw.byd`，applicationId 是 `io.github.linbailo.byd`），
+启动时找不到类，表现为「安装后打不开」。
+
+本次把清单里的三个组件都改成全限定类名：
+
+```
+xiaojw.byd.ui.MainActivity
+xiaojw.byd.ui.StateReceiver
+xiaojw.byd.ui.AppSignReceiver
+```
+
+这样无论 Gradle 还是手工打包都不会再按 applicationId 误展开。
+1.22.1 的 DEX 探测修复与「重新探测」强制重跑修复保持不变。
+
+- 版本 1.22.2 / `versionCode 30`；签名与 1.22.0 / 1.22.1 一致，可直接覆盖安装。
+- 已用真实微信 8.0.81 dex 复测探测结果（j1=jr0.i1 / c=dq0.c / a1=i2 / a7=m2）。
+
+### 1.22.1 (29)
+
+**修复微信升级后自动探测失败：dex 指令长度表错位，链式调用 j1 永远搜不到。**
+
+`JsApiLoginAnalyzer.buildLengthTable()` 的指令长度表有好几条写错：
+
+- `const/4`（0x12）、`throw`/`goto`（0x27/0x28）、一元运算（0x85~0x8f）
+  被写大；
+- `binop/2addr`（0xb0~0xcf）、`binop/lit8`（0xe3~0xf9）等也被错误归类。
+
+只要被扫描的 `code_item` 在链式调用前出现这些指令，后续字节流就会整体错位：
+`LoginTask` 里的静态调用和紧随其后的 `move-result-object` 对不上寄存器，
+链式候选恒为 0，j1 只能为空，最后回退到旧版本配置并以 ClassNotFound 失败。
+
+本次按 dex 格式逐条核对并重写长度表，同时补齐
+`packed-switch`/`sparse-switch`（0x2b/0x2c，3 units）、
+`invoke-polymorphic`（0xfa/0xfb，4 units）、`invoke-custom`（0xfc/0xfd，3 units）。
+修复后用真实微信 8.0.81 的 dex 复核，探测结果与上游配置一致：
+
+```
+j1 = jr0.i1（.e().g()）
+c  = dq0.c
+a1 = plugin.appbrand.jsapi.auth.i2
+a7 = plugin.appbrand.jsapi.auth.m2
+```
+
+**同时修复「重新探测本机微信」按钮对已有配置无效。**
+`BydHook.requestProbe()` 原先在 `versionExact` 为 true 时直接返回，只回一条 ok；
+现在手动触发无论是否已收录都先清掉探测记账、强制重跑 dex 探测，成功后用新结果覆盖配置。
+若强制重探失败，则保留原有可用配置，不会把版本判成未收录。
+
+- 版本 1.22.1 / `versionCode 29`（模块版本变化后，之前失败的探测记账会自动失效并重探一次）。
+- 签名未变，可直接覆盖安装。
+
 ### 1.22.0
 
 **包名从 `xiaojw.byd` 换成 `io.github.linbailo.byd` —— 为了能进 LSPosed 官方模块库。**

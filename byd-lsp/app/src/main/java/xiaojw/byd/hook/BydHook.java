@@ -181,16 +181,11 @@ public final class BydHook implements IXposedHookLoadPackage {
 
     /** 手动重探：控制台「配置」页的按钮走这里 */
     public static void requestProbe(Context app, HookStore store, WxCodeHook hook) {
-        if (ModuleState.versionExact) {
-            LogStore.info("当前微信版本已收录，无需探测");
-            // 必须回一条结果：App 侧在发起请求时就把状态写成了「探测中」，
-            // 不回答它就会永远停在「已请求模块探测」——实机上就是这个现象。
-            Ipc.toApp(app, Ipc.ACTION_PROBE, probeJson("ok", null, null));
-            SignTask.pushState(store);
-            return;
-        }
-        // 手动 / adb 触发是强制重跑：先清掉记账再探
+        // 手动触发是**强制重跑**：即使当前版本已有配置、或上次已经探测过，
+        // 也要重新扫一遍 dex 并用新结果更新配置。之前这里在 versionExact 时
+        // 直接返回，导致「重新探测本机微信」按钮对有配置的版本变成摆设。
         store.clearProbeRecord();
+        LogStore.info("手动触发版本探测：忽略已有配置，重新解析本机 dex");
         probeAsync(app, store, hook);
     }
 
@@ -228,12 +223,16 @@ public final class BydHook implements IXposedHookLoadPackage {
                     Ipc.toApp(app, Ipc.ACTION_PROBE, probeJson("ok", null, out.stepsText()));
                     LogStore.ok("已为微信 " + ModuleState.versionName + " 自动生成 Hook 配置并生效");
                 } else {
-                    ModuleState.versionExact = false;
+                    // 强制重探失败时不能把原本可用的配置判成「未收录」：
+                    // 探测结果只是覆盖层，失败就继续用上一份配置，只记录失败原因。
+                    boolean stillExact = hook.isExactMatch();
+                    ModuleState.versionExact = stillExact;
                     ModuleState.probeState = "failed";
-                    ModuleState.versionNote = "获取配置失败";
+                    ModuleState.versionNote = stillExact ? "重新探测失败，继续使用现有配置" : "获取配置失败";
                     ModuleState.probeReason = out.reason;
                     Ipc.toApp(app, Ipc.ACTION_PROBE, probeJson("failed", out.reason, out.stepsText()));
-                    LogStore.err("微信 " + ModuleState.versionName + " 配置探测失败：" + out.reason);
+                    LogStore.err("微信 " + ModuleState.versionName + " 配置探测失败："
+                            + out.reason + (stillExact ? "（继续使用现有配置）" : ""));
                 }
             } catch (Throwable th) {
                 ModuleState.probeState = "failed";

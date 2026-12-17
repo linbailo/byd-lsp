@@ -7,8 +7,10 @@ import java.nio.ByteOrder;
 import java.nio.charset.Charset;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import xiaojw.byd.core.LogStore;
 
@@ -253,12 +255,16 @@ final class JsApiLoginAnalyzer {
             }
         }
 
-        // a7：(LoginTask, a1) 双参构造 —— 用 a1 交叉验证，避免抓到别的双参构造
+        // a7：(LoginTask, a1) 双参构造 —— 用 a1 交叉验证，避免抓到别的双参构造。
+        // 第二参在源码里可能写成 a1 的接口/父类（8.0.81 的 m2 收的是 o2，而 a1 是
+        // 实现它的 i2），所以不能要求两个描述符完全相等，要看 a1 是否为它的子类型。
         String a7 = null;
-        if (a1 != null) {
+        String a1Desc = a1 == null ? null : "L" + a1 + ";";
+        if (a1Desc != null) {
             for (Call c : ctorTwo) {
-                if (c.params.size() == 2 && loginDesc.equals(c.params.get(0))
-                        && ("L" + a1 + ";").equals(c.params.get(1))) {
+                if (c.params.size() != 2 || !loginDesc.equals(c.params.get(0))) continue;
+                String second = c.params.get(1);
+                if (a1Desc.equals(second) || v.isSubtype(a1Desc, second)) {
                     a7 = c.cls;
                     break;
                 }
@@ -535,8 +541,18 @@ final class JsApiLoginAnalyzer {
             int sf = uleb(p), inf = uleb(p), dm = uleb(p), vm = uleb(p);
             if (sf < 0 || inf < 0 || dm < 0 || vm < 0) return out;
             for (int i = 0; i < sf + inf; i++) { uleb(p); uleb(p); }
+            // direct_methods 与 virtual_methods 是两个独立的列表：
+            // 每组的 method_idx_diff 都从该组的第 0 项重新累加（第一项就是方法索引本身）。
+            // 之前把两组连着一个 idx 累加，虚拟方法的索引会叠加到错误的方法上。
+            out.addAll(readMethods(p, dm));
+            out.addAll(readMethods(p, vm));
+            return out;
+        }
+
+        private List<int[]> readMethods(int[] p, int count) {
+            List<int[]> out = new ArrayList<>();
             int idx = 0;
-            for (int i = 0; i < dm + vm; i++) {
+            for (int i = 0; i < count; i++) {
                 idx += uleb(p);
                 uleb(p);                       // access_flags
                 int codeOff = uleb(p);
@@ -544,6 +560,38 @@ final class JsApiLoginAnalyzer {
                 else out.add(new int[]{ -1, -1 });
             }
             return out;
+        }
+
+        /** subDesc 是否是 superDesc 的子类/实现（只看当前 dex 的 class_defs） */
+        boolean isSubtype(String subDesc, String superDesc) {
+            if (subDesc == null || superDesc == null) return false;
+            if (subDesc.equals(superDesc)) return true;
+            return isSubtype0(subDesc, superDesc, new HashSet<String>());
+        }
+
+        private boolean isSubtype0(String subDesc, String superDesc, Set<String> seen) {
+            if (subDesc == null || !seen.add(subDesc)) return false;
+            int di = findClassDef(subDesc);
+            if (di < 0) return false;
+            int cd = classDefsOff + di * 32;
+            if (cd + 32 > data.length) return false;
+            int superIdx = b.getInt(cd + 8);
+            if (superIdx >= 0 && superIdx < typeIdsSize) {
+                String sup = typeDesc(superIdx);
+                if (superDesc.equals(sup) || isSubtype0(sup, superDesc, seen)) return true;
+            }
+            int ifaceOff = b.getInt(cd + 12);
+            if (ifaceOff > 0 && ifaceOff + 4 <= data.length) {
+                int n = b.getInt(ifaceOff);
+                if (n >= 0 && n <= 4096 && ifaceOff + 4 + n * 2 <= data.length) {
+                    for (int i = 0; i < n; i++) {
+                        int t = b.getShort(ifaceOff + 4 + i * 2) & 0xffff;
+                        String iface = typeDesc(t);
+                        if (superDesc.equals(iface) || isSubtype0(iface, superDesc, seen)) return true;
+                    }
+                }
+            }
+            return false;
         }
 
         private int uleb(int[] pos) {
@@ -627,6 +675,10 @@ final class JsApiLoginAnalyzer {
                             // 所以这里记下是否严格同类型：严格的优先用，宽松的做兜底。
                             boolean exactType = ("L" + call.cls + ";").equals(st[2]);
                             chains.add(new Chain(st[0], st[1], call.name, call.params.get(0), exactType));
+                            // 接收者寄存器被消费后立刻失效。否则后面寄存器被复用，
+                            // 同一个静态调用的映射会残留在 map 里，把无关的 1 参方法
+                            // 也误认成 X.Y.e().h(...)，探测结果就会多出错误的实例方法。
+                            resultStatics.remove(r0);
                         }
                         pending = null;
                     } else {
@@ -742,44 +794,57 @@ final class JsApiLoginAnalyzer {
     }
 
     /**
-     * dex 指令长度表（单位为 16 位 code unit），未列出的项为 0 表示未知。
+     * dex 指令长度表（单位为 16 位 code unit）。
      * 只用于按长度跳过指令，不解释语义。
+     *
+     * ⚠ 这张表必须是**精确**的：只要有一条指令长度写错，后续整段字节流就会
+     * 错位，链式调用（j1）可能永远搜不到。之前把 const/4（0x12）、throw/goto
+     * （0x27/0x28）和一元运算（0x85~0x8f）等长度写大，导致 LoginTask 在到达
+     * j1 调用点之前就错位；8.0.79 / 8.0.81 都因此探测失败。
      */
     private static final int[] LENGTH = buildLengthTable();
 
     private static int[] buildLengthTable() {
         int[] t = new int[256];
-        // 默认 1 unit
+        // 默认 1 unit（nop / move / move-result / return / const-4 / throw / goto /
+        // unop / binop-2addr / 未使用 opcode …）
         for (int i = 0; i < 256; i++) t[i] = 1;
-        // 2 units
+
+        // 以下指令的宽度必须逐条与 dex 格式一致。只要有一条写错，后续整段
+        // 字节流就会错位 —— 链式调用（j1）可能永远搜不到。
         for (int op : new int[]{
-                0x02, 0x05, 0x08, 0x12, 0x14, 0x16, 0x18,
-                0x1a, 0x1c, 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26,
-                0x2d, 0x2e, 0x2f, 0x30, 0x31, 0x32, 0x33, 0x34, 0x35,
-                0x36, 0x37, 0x38, 0x39, 0x3a, 0x3b, 0x3c, 0x3d, 0x3e,
-                0x3f, 0x40, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47,
-                0x48, 0x49, 0x4a, 0x4b, 0x4c, 0x4d, 0x4e, 0x4f, 0x50,
-                0x51, 0x52, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59,
-                0x5a, 0x5b, 0x5c, 0x5d, 0x5e, 0x5f, 0x60, 0x61, 0x62,
-                0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69, 0x6a, 0x6b,
-                0x6c, 0x6d, 0x79, 0x7a,
-                0x85, 0x86, 0x87, 0x88, 0x89, 0x8a, 0x8b, 0x8c, 0x8d,
-                0x8e, 0x8f, 0x90, 0x91, 0x92, 0x93, 0x94, 0x95, 0x96,
-                0x97, 0x98, 0x99, 0x9a, 0x9b, 0x9c, 0x9d, 0x9e, 0x9f,
-                0xa0, 0xa1, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7, 0xa8,
-                0xa9, 0xaa, 0xab, 0xac, 0xad, 0xae, 0xaf,
-                0xd0, 0xd1, 0xd2, 0xd3, 0xd4, 0xd5, 0xd6, 0xd7, 0xd8,
-                0xd9, 0xda, 0xdb, 0xdc, 0xdd, 0xde, 0xdf, 0xe0, 0xe1,
-                0xe2, 0xe3, 0xe4, 0xe5, 0xe6, 0xe7, 0xe8, 0xe9, 0xea,
-                0xeb, 0xec, 0xed, 0xee, 0xef, 0xf0, 0xf1, 0xf2, 0xf3,
-                0xf4, 0xf5, 0xf6, 0xf7, 0xf8, 0xf9, 0xfa, 0xfb, 0xfc,
-                0xfd, 0xfe, 0xff
+                0x02, 0x05, 0x08,                        // move/from16 系列
+                0x13, 0x15, 0x16, 0x19, 0x1a, 0x1c,      // const/16 系列、const-string、const-class
+                0x1f, 0x20, 0x22, 0x23,                  // check-cast / instance-of / new-instance / new-array
+                0x29,                                    // goto/16
+                0x2d, 0x2e, 0x2f, 0x30, 0x31,            // cmp*
+                0x32, 0x33, 0x34, 0x35, 0x36, 0x37,      // if-test
+                0x38, 0x39, 0x3a, 0x3b, 0x3c, 0x3d,      // if-testz
+                0x44, 0x45, 0x46, 0x47, 0x48, 0x49, 0x4a, 0x4b,
+                0x4c, 0x4d, 0x4e, 0x4f, 0x50, 0x51,      // aget/aput
+                0x52, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58,
+                0x59, 0x5a, 0x5b, 0x5c, 0x5d, 0x5e, 0x5f, // iget/iput
+                0x60, 0x61, 0x62, 0x63, 0x64, 0x65, 0x66,
+                0x67, 0x68, 0x69, 0x6a, 0x6b, 0x6c, 0x6d, // sget/sput
+                0xfe, 0xff                               // const-method-handle / const-method-type
         }) t[op] = 2;
-        // 3 units
+        for (int op = 0x90; op <= 0xaf; op++) t[op] = 2;   // binop（23x）
+        for (int op = 0xd0; op <= 0xf9; op++) t[op] = 2;   // binop/lit16、binop/lit8
+
         for (int op : new int[]{
-                0x03, 0x06, 0x09, 0x13, 0x15, 0x17, 0x19, 0x1b, 0x27, 0x28,
-                0x6e, 0x6f, 0x70, 0x71, 0x72, 0x74, 0x75, 0x76, 0x77, 0x78
+                0x03, 0x06, 0x09,                        // move/16 系列
+                0x14, 0x17, 0x1b,                        // const / const-wide/32 / const-string/jumbo
+                0x24, 0x25, 0x26,                        // filled-new-array / fill-array-data
+                0x2a, 0x2b, 0x2c,                        // goto/32 / packed-switch / sparse-switch
+                0x6e, 0x6f, 0x70, 0x71, 0x72,            // invoke-*
+                0x74, 0x75, 0x76, 0x77, 0x78,            // invoke-*/range
+                0xfc, 0xfd                               // invoke-custom 系列
         }) t[op] = 3;
+
+        t[0xfa] = 4;                                         // invoke-polymorphic
+        t[0xfb] = 4;                                         // invoke-polymorphic/range
+        t[0x18] = 5;                                         // const-wide (51l)
+
         return t;
     }
 }

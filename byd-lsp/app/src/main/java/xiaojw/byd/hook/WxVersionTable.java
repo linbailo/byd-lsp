@@ -157,9 +157,11 @@ public final class WxVersionTable {
     public WxVersionTable copyWith(String extraJson) {
         WxVersionTable copy = new WxVersionTable(rawAssetJson);
         copy.parseInto(rawAssetJson, false);
-        copy.parseInto(this.toJson(), false);
+        // 当前表包含控制台覆盖层与上次探测结果，必须整体保留（不能用 override=false
+        // 让内置值把它盖回旧值）；随后再用本次探测片段覆盖目标版本的字段。
+        copy.parseInto(this.toJson(), true);
         if (extraJson != null && !extraJson.isEmpty()) {
-            copy.parseInto(extraJson, true);
+            copy.parseInto(extraJson, true, true);
         }
         return copy;
     }
@@ -167,10 +169,17 @@ public final class WxVersionTable {
 
     /** assets 里的文件名；App 侧（控制台）读它做展示，模块侧用的是编译进来的常量 */
 
+    private void parseInto(String json, boolean override) {
+        parseInto(json, override, false);
+    }
+
     /**
      * @param override true 表示来自控制台的覆盖表，冲突时覆盖内置值
+     * @param authoritativeMethods true 表示这份条目来自本机探测，是完整结果：
+     *        `j1_static_method` / `j1_instance_method` 没写就表示默认值（common），
+     *        不能沿用旧条目的 h/f 等漂移值。探测不产出 loginTask，字段映射仍沿用旧值。
      */
-    private void parseInto(String json, boolean override) {
+    private void parseInto(String json, boolean override, boolean authoritativeMethods) {
         if (json == null || json.isEmpty()) return;
         try {
             JSONObject root = new JSONObject(json);
@@ -216,17 +225,24 @@ public final class WxVersionTable {
                     }
                 }
 
+                String mergedStatic = o.optString("j1_static_method",
+                        authoritativeMethods
+                                ? commonStatic
+                                : (existing != null ? existing.j1StaticMethod : commonStatic));
+                String mergedInstance = o.optString("j1_instance_method",
+                        authoritativeMethods
+                                ? commonInstance
+                                : (existing != null ? existing.j1InstanceMethod : commonInstance));
                 Entry merged = new Entry(
                         ver,
                         o.optString("j1", existing != null ? existing.j1 : null),
                         o.optString("c", existing != null ? existing.c : null),
                         o.optString("a1", existing != null ? existing.a1 : null),
                         o.optString("a7", existing != null ? existing.a7 : null),
-                        o.optString("j1_static_method",
-                                existing != null ? existing.j1StaticMethod : commonStatic),
-                        o.optString("j1_instance_method",
-                                existing != null ? existing.j1InstanceMethod : commonInstance),
-                        o.optString("_note", existing != null ? existing.note : null),
+                        mergedStatic,
+                        mergedInstance,
+                        o.optString("_note",
+                                authoritativeMethods ? null : (existing != null ? existing.note : null)),
                         lt);
                 versions.put(ver, merged);
             }
